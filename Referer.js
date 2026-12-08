@@ -1,4 +1,24 @@
+const ALLOWED_ORIGINS = new Set([
+  "https://vexinstream-web.onrender.com",
+  "http://localhost:3000",
+  "http://localhost:5500",
+  "http://127.0.0.1:5500"
+]);
+
 const BLOCKED_HOST_RE = /^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|0\.0\.0\.0|\[::1\]|.*\.local|.*\.internal)$/i;
+
+function isAllowedCaller(request) {
+  const origin = request.headers.get("Origin") || "";
+  if (origin && ALLOWED_ORIGINS.has(origin)) return origin;
+  const ref = request.headers.get("Referer") || "";
+  if (ref) {
+    try {
+      const refOrigin = new URL(ref).origin;
+      if (ALLOWED_ORIGINS.has(refOrigin)) return refOrigin;
+    } catch {}
+  }
+  return null;
+}
 
 function isSafeHttpUrl(raw) {
   try {
@@ -11,21 +31,30 @@ function isSafeHttpUrl(raw) {
   }
 }
 
-const CORS_HEADERS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
-  "Access-Control-Allow-Headers": "Range, Accept, Content-Type",
-  "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges",
-  "Access-Control-Max-Age": "86400"
-};
+function buildCorsHeaders(allowedOrigin) {
+  return {
+    "Access-Control-Allow-Origin": allowedOrigin || "https://vexinstream-web.onrender.com",
+    "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+    "Access-Control-Allow-Headers": "Range, Accept, Content-Type",
+    "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges",
+    "Access-Control-Max-Age": "86400",
+    "Vary": "Origin"
+  };
+}
 
 export default {
-  async fetch(request) {
+  async fetch(request, env, ctx) {
+    const allowedOrigin = isAllowedCaller(request);
+    const cors = buildCorsHeaders(allowedOrigin);
+
     if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: CORS_HEADERS });
+      return new Response(null, { status: allowedOrigin ? 204 : 403, headers: cors });
+    }
+    if (!allowedOrigin) {
+      return new Response("Forbidden origin", { status: 403, headers: cors });
     }
     if (request.method !== "GET" && request.method !== "HEAD") {
-      return new Response("Method not allowed", { status: 405, headers: CORS_HEADERS });
+      return new Response("Method not allowed", { status: 405, headers: cors });
     }
 
     try {
@@ -33,7 +62,7 @@ export default {
       const targetUrl = isSafeHttpUrl(u.searchParams.get("url"));
       const refererRaw = u.searchParams.get("referer") || "";
       if (!targetUrl) {
-        return new Response("Invalid or blocked url", { status: 400, headers: CORS_HEADERS });
+        return new Response("Invalid or blocked url", { status: 400, headers: cors });
       }
 
       const headers = new Headers();
@@ -53,12 +82,13 @@ export default {
       });
 
       const outHeaders = new Headers(res.headers);
-      Object.entries(CORS_HEADERS).forEach(([k, v]) => outHeaders.set(k, v));
+      Object.entries(cors).forEach(([k, v]) => outHeaders.set(k, v));
       outHeaders.delete("Content-Security-Policy");
       outHeaders.delete("X-Frame-Options");
 
       const ct = (res.headers.get("content-type") || "").toLowerCase();
-      const isPlaylist = targetUrl.pathname.toLowerCase().endsWith(".m3u8") || ct.includes("mpegurl");
+      const lowerPath = targetUrl.pathname.toLowerCase();
+      const isPlaylist = lowerPath.endsWith(".m3u8") || ct.includes("mpegurl");
 
       if (isPlaylist && res.ok) {
         const base = new URL(res.url || targetUrl.href);
@@ -83,14 +113,19 @@ export default {
         outHeaders.delete("Content-Length");
         outHeaders.delete("Content-Encoding");
         outHeaders.set("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8");
+        outHeaders.set("Cache-Control", "public, max-age=10");
         return new Response(rewritten, { status: res.status, headers: outHeaders });
+      }
+
+      if (res.ok && /\.(ts|m4s|mp4|aac|vtt|key)$/i.test(lowerPath)) {
+        outHeaders.set("Cache-Control", "public, max-age=3600");
       }
 
       return new Response(res.body, { status: res.status, headers: outHeaders });
     } catch (err) {
       return new Response(`Proxy upstream error: ${err?.message || "fetch failed"}`, {
         status: 502,
-        headers: { ...CORS_HEADERS, "Content-Type": "text/plain; charset=utf-8" }
+        headers: { ...cors, "Content-Type": "text/plain; charset=utf-8" }
       });
     }
   }
