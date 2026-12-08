@@ -1,23 +1,20 @@
-const ALLOWED_ORIGINS = new Set([
-  "https://vexinstream-web.onrender.com",
-  "http://localhost:3000",
-  "http://localhost:5500",
-  "http://127.0.0.1:5500"
-]);
-
+const ALLOWED_ORIGIN_RE = /^https:\/\/([a-z0-9-]+\.)?onrender\.com$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i;
 const BLOCKED_HOST_RE = /^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|0\.0\.0\.0|\[::1\]|.*\.local|.*\.internal)$/i;
 
-function isAllowedCaller(request) {
-  const origin = request.headers.get("Origin") || "";
-  if (origin && ALLOWED_ORIGINS.has(origin)) return origin;
-  const ref = request.headers.get("Referer") || "";
-  if (ref) {
+function resolveAllowedOrigin(request) {
+  const origin = (request.headers.get("Origin") || "").trim();
+  if (!origin || origin === "null") {
+    // Allow direct media/TV browser requests that omit Origin, while still blocking explicit third-party sites
+    const ref = (request.headers.get("Referer") || "").trim();
+    if (!ref) return "*";
     try {
       const refOrigin = new URL(ref).origin;
-      if (ALLOWED_ORIGINS.has(refOrigin)) return refOrigin;
-    } catch {}
+      return ALLOWED_ORIGIN_RE.test(refOrigin) ? refOrigin : null;
+    } catch {
+      return "*";
+    }
   }
-  return null;
+  return ALLOWED_ORIGIN_RE.test(origin) ? origin : null;
 }
 
 function isSafeHttpUrl(raw) {
@@ -33,9 +30,9 @@ function isSafeHttpUrl(raw) {
 
 function buildCorsHeaders(allowedOrigin) {
   return {
-    "Access-Control-Allow-Origin": allowedOrigin || "https://vexinstream-web.onrender.com",
+    "Access-Control-Allow-Origin": allowedOrigin || "*",
     "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
-    "Access-Control-Allow-Headers": "Range, Accept, Content-Type",
+    "Access-Control-Allow-Headers": "Range, Accept, Content-Type, Authorization",
     "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges",
     "Access-Control-Max-Age": "86400",
     "Vary": "Origin"
@@ -43,8 +40,8 @@ function buildCorsHeaders(allowedOrigin) {
 }
 
 export default {
-  async fetch(request, env, ctx) {
-    const allowedOrigin = isAllowedCaller(request);
+  async fetch(request) {
+    const allowedOrigin = resolveAllowedOrigin(request);
     const cors = buildCorsHeaders(allowedOrigin);
 
     if (request.method === "OPTIONS") {
