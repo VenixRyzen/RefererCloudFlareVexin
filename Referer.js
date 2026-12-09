@@ -1,10 +1,26 @@
 const ALLOWED_ORIGIN_RE = /^https:\/\/([a-z0-9-]+\.)?onrender\.com$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i;
 const BLOCKED_HOST_RE = /^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|0\.0\.0\.0|\[::1\]|.*\.local|.*\.internal)$/i;
 
+const DEFAULT_HOST_REFERERS = [
+  { match: /(^|\.)animegg\.org$/i, referer: "https://www.animegg.org/" },
+  { match: /(^|\.)krussdomi\.com$/i, referer: "https://krussdomi.com/" },
+  { match: /(^|\.)anime-dunya\.com$/i, referer: "https://anime-dunya.com/" },
+  { match: /(^|\.)ninstream\.com$/i, referer: "https://ninstream.com/" },
+  { match: /(^|\.)megacloud\.(blog|tv)$/i, referer: "https://megacloud.blog/" },
+  { match: /(^|\.)rapid-cloud\.co$/i, referer: "https://rapid-cloud.co/" },
+  { match: /(^|\.)kwik\.(si|cx)$/i, referer: "https://kwik.si/" }
+];
+
+function inferRefererForHost(hostname) {
+  for (const entry of DEFAULT_HOST_REFERERS) {
+    if (entry.match.test(hostname)) return entry.referer;
+  }
+  return "";
+}
+
 function resolveAllowedOrigin(request) {
   const origin = (request.headers.get("Origin") || "").trim();
   if (!origin || origin === "null") {
-    // Allow direct media/TV browser requests that omit Origin, while still blocking explicit third-party sites
     const ref = (request.headers.get("Referer") || "").trim();
     if (!ref) return "*";
     try {
@@ -33,7 +49,7 @@ function buildCorsHeaders(allowedOrigin) {
     "Access-Control-Allow-Origin": allowedOrigin || "*",
     "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
     "Access-Control-Allow-Headers": "Range, Accept, Content-Type, Authorization",
-    "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges",
+    "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges, Content-Type",
     "Access-Control-Max-Age": "86400",
     "Vary": "Origin"
   };
@@ -56,21 +72,52 @@ export default {
 
     try {
       const u = new URL(request.url);
-      const targetUrl = isSafeHttpUrl(u.searchParams.get("url"));
-      const refererRaw = u.searchParams.get("referer") || "";
+      const rawTarget = u.searchParams.get("url");
+
+      // Health-check endpoint for VexinStream Status page
+      if (!rawTarget) {
+        return new Response(
+          JSON.stringify({ ok: true, service: "VexinStream Referer Proxy", version: "1.1.7" }),
+          { status: 200, headers: { ...cors, "Content-Type": "application/json; charset=utf-8" } }
+        );
+      }
+
+      const targetUrl = isSafeHttpUrl(rawTarget);
       if (!targetUrl) {
         return new Response("Invalid or blocked url", { status: 400, headers: cors });
       }
 
+      const lowerPath = targetUrl.pathname.toLowerCase();
+      const isMp4 = /\.mp4$/i.test(lowerPath);
+      const refererRaw = u.searchParams.get("referer") || inferRefererForHost(targetUrl.hostname);
+      const authRaw = u.searchParams.get("auth") || request.headers.get("Authorization") || "";
+
       const headers = new Headers();
-      headers.set("User-Agent", request.headers.get("User-Agent") || "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36");
+      headers.set(
+        "User-Agent",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+      );
+      headers.set("Accept", "*/*");
+      headers.set("Accept-Language", "en-US,en;q=0.9");
+      headers.set("Accept-Encoding", "identity");
+
       const safeReferer = refererRaw ? isSafeHttpUrl(refererRaw) : null;
       if (safeReferer) {
         headers.set("Referer", safeReferer.href);
-        headers.set("Origin", safeReferer.origin);
+        // Omit Origin on MP4 downloads (AnimeGG rejects Origin headers with 403)
+        if (!isMp4) {
+          headers.set("Origin", safeReferer.origin);
+        }
       }
+
+      if (authRaw) {
+        headers.set("Authorization", authRaw);
+      }
+
       const range = request.headers.get("Range");
-      if (range) headers.set("Range", range);
+      if (range) {
+        headers.set("Range", range);
+      }
 
       const res = await fetch(targetUrl.href, {
         method: request.method,
@@ -84,16 +131,21 @@ export default {
       outHeaders.delete("X-Frame-Options");
 
       const ct = (res.headers.get("content-type") || "").toLowerCase();
-      const lowerPath = targetUrl.pathname.toLowerCase();
       const isPlaylist = lowerPath.endsWith(".m3u8") || ct.includes("mpegurl");
 
       if (isPlaylist && res.ok) {
         const base = new URL(res.url || targetUrl.href);
         const text = await res.text();
+        const workerBase = `${u.origin}${u.pathname}`;
         const wrapProxy = (rawUri) => {
           const abs = new URL(rawUri.trim(), base).href;
-          return `${u.origin}/?url=${encodeURIComponent(abs)}&referer=${encodeURIComponent(safeReferer ? safeReferer.href : "")}`;
+          const next = new URL(workerBase);
+          next.searchParams.set("url", abs);
+          if (safeReferer) next.searchParams.set("referer", safeReferer.href);
+          if (authRaw) next.searchParams.set("auth", authRaw);
+          return next.toString();
         };
+
         const rewritten = text
           .replace(/\r\n/g, "\n")
           .split("\n")
@@ -110,7 +162,7 @@ export default {
         outHeaders.delete("Content-Length");
         outHeaders.delete("Content-Encoding");
         outHeaders.set("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8");
-        outHeaders.set("Cache-Control", "public, max-age=10");
+        outHeaders.set("Cache-Control", "no-store");
         return new Response(rewritten, { status: res.status, headers: outHeaders });
       }
 
