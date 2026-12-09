@@ -3,6 +3,8 @@ const BLOCKED_HOST_RE = /^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.1
 
 const DEFAULT_HOST_REFERERS = [
   { match: /(^|\.)animegg\.org$/i, referer: "https://www.animegg.org/" },
+  { match: /(^|\.)(anikoto\.(to|tv|cc)|mysubsplay\.com|emeralddrift\.world|nexabloom\.top)$/i, referer: "https://anikoto.to/" },
+  { match: /(^|\.)reanime\.(org|cc|to|me|in)$/i, referer: "https://reanime.org/" },
   { match: /(^|\.)anihq\.cc$/i, referer: "https://anihq.cc/" },
   { match: /(^|\.)animeheaven\.me$/i, referer: "https://animeheaven.me/" },
   { match: /(^|\.)krussdomi\.com$/i, referer: "https://krussdomi.com/" },
@@ -80,7 +82,7 @@ export default {
       // Health-check endpoint for VexinStream Status page
       if (!rawTarget) {
         return new Response(
-          JSON.stringify({ ok: true, service: "VexinStream Referer Proxy", version: "1.2.0" }),
+          JSON.stringify({ ok: true, service: "VexinStream Referer Proxy", version: "1.2.1" }),
           { status: 200, headers: { ...cors, "Content-Type": "application/json; charset=utf-8" } }
         );
       }
@@ -197,7 +199,7 @@ export default {
         return new Response(cleanTs, { status: 200, headers: outHeaders });
       }
 
-      if (res.ok && /\.(ts|m4s|mp4|aac|vtt|key)$/i.test(lowerPath)) {
+      if (res.ok && /\.(ts|m4s|mp4|aac|vtt|srt|key)$/i.test(lowerPath)) {
         outHeaders.set("Cache-Control", "public, max-age=3600");
       }
 
