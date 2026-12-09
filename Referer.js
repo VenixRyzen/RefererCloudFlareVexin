@@ -3,6 +3,8 @@ const BLOCKED_HOST_RE = /^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.1
 
 const DEFAULT_HOST_REFERERS = [
   { match: /(^|\.)animegg\.org$/i, referer: "https://www.animegg.org/" },
+  { match: /(^|\.)anihq\.cc$/i, referer: "https://anihq.cc/" },
+  { match: /(^|\.)animeheaven\.me$/i, referer: "https://animeheaven.me/" },
   { match: /(^|\.)krussdomi\.com$/i, referer: "https://krussdomi.com/" },
   { match: /(^|\.)anime-dunya\.com$/i, referer: "https://anime-dunya.com/" },
   { match: /(^|\.)ninstream\.com$/i, referer: "https://ninstream.com/" },
@@ -73,11 +75,12 @@ export default {
     try {
       const u = new URL(request.url);
       const rawTarget = u.searchParams.get("url");
+      const isRelay = u.searchParams.get("relay") === "1";
 
       // Health-check endpoint for VexinStream Status page
       if (!rawTarget) {
         return new Response(
-          JSON.stringify({ ok: true, service: "VexinStream Referer Proxy", version: "1.1.7" }),
+          JSON.stringify({ ok: true, service: "VexinStream Referer Proxy", version: "1.2.0" }),
           { status: 200, headers: { ...cors, "Content-Type": "application/json; charset=utf-8" } }
         );
       }
@@ -97,9 +100,11 @@ export default {
         "User-Agent",
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
       );
-      headers.set("Accept", "*/*");
+      headers.set("Accept", request.headers.get("Accept") || "*/*");
       headers.set("Accept-Language", "en-US,en;q=0.9");
-      headers.set("Accept-Encoding", "identity");
+      if (!isRelay) {
+        headers.set("Accept-Encoding", "identity");
+      }
 
       const safeReferer = refererRaw ? isSafeHttpUrl(refererRaw) : null;
       if (safeReferer) {
@@ -129,6 +134,11 @@ export default {
       Object.entries(cors).forEach(([k, v]) => outHeaders.set(k, v));
       outHeaders.delete("Content-Security-Policy");
       outHeaders.delete("X-Frame-Options");
+
+      // Raw HTML/JSON relay mode for Anivexa-API scrapers
+      if (isRelay) {
+        return new Response(res.body, { status: res.status, headers: outHeaders });
+      }
 
       const ct = (res.headers.get("content-type") || "").toLowerCase();
       const isPlaylist = lowerPath.endsWith(".m3u8") || ct.includes("mpegurl");
@@ -166,6 +176,27 @@ export default {
         return new Response(rewritten, { status: res.status, headers: outHeaders });
       }
 
+      // Unwrap fake .png / .webp / .jpg disguised MPEG-TS segments for HLS.js
+      const looksLikeImageSegment =
+        /\.(png|webp|jpg|jpeg|gif)$/i.test(lowerPath) || ct.startsWith("image/");
+
+      if (res.ok && looksLikeImageSegment) {
+        const buf = new Uint8Array(await res.arrayBuffer());
+        let tsOffset = 0;
+        for (let i = 0; i < Math.min(buf.length - 188, 256); i++) {
+          if (buf[i] === 0x47 && buf[i + 188] === 0x47) {
+            tsOffset = i;
+            break;
+          }
+        }
+        const cleanTs = tsOffset > 0 ? buf.subarray(tsOffset) : buf;
+        outHeaders.delete("Content-Length");
+        outHeaders.delete("Content-Encoding");
+        outHeaders.set("Content-Type", "video/mp2t");
+        outHeaders.set("Cache-Control", "public, max-age=3600");
+        return new Response(cleanTs, { status: 200, headers: outHeaders });
+      }
+
       if (res.ok && /\.(ts|m4s|mp4|aac|vtt|key)$/i.test(lowerPath)) {
         outHeaders.set("Cache-Control", "public, max-age=3600");
       }
@@ -176,142 +207,6 @@ export default {
         status: 502,
         headers: { ...cors, "Content-Type": "text/plain; charset=utf-8" }
       });
-
-      export default {
-  async fetch(request) {
-    if (request.method === "OPTIONS") {
-      return new Response(null, {
-        status: 204,
-        headers: corsHeaders("*")
-      });
-    }
-
-    const reqUrl = new URL(request.url);
-    const target = reqUrl.searchParams.get("url");
-    const referer = reqUrl.searchParams.get("referer") || "";
-
-    if (!target || !/^https?:\/\//i.test(target)) {
-      return new Response(JSON.stringify({ ok: true, service: "vexin-hls-referer-proxy" }), {
-        status: 200,
-        headers: { ...corsHeaders("*"), "Content-Type": "application/json" }
-      });
-    }
-
-    let targetUrl;
-    try {
-      targetUrl = new URL(target);
-    } catch {
-      return new Response("Invalid target URL", { status: 400, headers: corsHeaders("*") });
-    }
-
-    const upstreamHeaders = new Headers();
-    upstreamHeaders.set("User-Agent", request.headers.get("User-Agent") || "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36");
-    upstreamHeaders.set("Accept", "*/*");
-    if (referer) {
-      upstreamHeaders.set("Referer", referer);
-      try {
-        upstreamHeaders.set("Origin", new URL(referer).origin);
-      } catch {}
-    }
-    const range = request.headers.get("Range");
-    if (range) upstreamHeaders.set("Range", range);
-
-    let upstreamRes;
-    try {
-      upstreamRes = await fetch(targetUrl.toString(), {
-        method: request.method === "HEAD" ? "HEAD" : "GET",
-        headers: upstreamHeaders,
-        redirect: "follow"
-      });
-    } catch (err) {
-      return new Response(`Upstream fetch error: ${err.message}`, {
-        status: 502,
-        headers: corsHeaders("*")
-      });
-    }
-
-    const contentType = (upstreamRes.headers.get("Content-Type") || "").toLowerCase();
-    const isPlaylist =
-      contentType.includes("mpegurl") ||
-      contentType.includes("x-mpegurl") ||
-      /\.m3u8(\?|$)/i.test(targetUrl.pathname);
-
-    // Rewrite every URI inside .m3u8 playlists (child manifests, AES keys, segments) back through this worker
-    if (isPlaylist && upstreamRes.ok) {
-      const text = await upstreamRes.text();
-      const workerOrigin = reqUrl.origin;
-      const proxyLine = (rawRef) => {
-        const resolved = new URL(rawRef.trim(), targetUrl).toString();
-        return `${workerOrigin}/?url=${encodeURIComponent(resolved)}&referer=${encodeURIComponent(referer)}`;
-      };
-
-      const rewritten = text
-        .split(/\r?\n/)
-        .map((line) => {
-          const trimmed = line.trim();
-          if (!trimmed) return line;
-          if (trimmed.startsWith("#")) {
-            return line.replace(/URI="([^"]+)"/g, (_, uri) => `URI="${proxyLine(uri)}"`);
-          }
-          return proxyLine(trimmed);
-        })
-        .join("\n");
-
-      return new Response(rewritten, {
-        status: 200,
-        headers: {
-          ...corsHeaders("*"),
-          "Content-Type": "application/vnd.apple.mpegurl",
-          "Cache-Control": "no-store"
-        }
-      });
-    }
-
-    // Unwrap fake .png / .webp image-disguised MPEG-TS segments used by Reanime / FlixCloud HD-2
-    const looksLikeImageSegment =
-      /\.(png|webp|jpg|jpeg|gif)(\?|$)/i.test(targetUrl.pathname) ||
-      contentType.startsWith("image/");
-
-    if (looksLikeImageSegment && upstreamRes.ok) {
-      const buf = new Uint8Array(await upstreamRes.arrayBuffer());
-      // Locate MPEG-TS sync byte (0x47) within the first 256 bytes after PNG/WEBP header
-      let tsOffset = 0;
-      for (let i = 0; i < Math.min(buf.length - 188, 256); i++) {
-        if (buf[i] === 0x47 && buf[i + 188] === 0x47) {
-          tsOffset = i;
-          break;
-        }
-      }
-      const cleanTs = tsOffset > 0 ? buf.subarray(tsOffset) : buf;
-      return new Response(cleanTs, {
-        status: 200,
-        headers: {
-          ...corsHeaders("*"),
-          "Content-Type": "video/mp2t",
-          "Cache-Control": "public, max-age=300"
-        }
-      });
-    }
-
-    const outHeaders = new Headers(upstreamRes.headers);
-    for (const [k, v] of Object.entries(corsHeaders("*"))) outHeaders.set(k, v);
-    outHeaders.delete("Content-Security-Policy");
-    outHeaders.delete("X-Frame-Options");
-
-    return new Response(upstreamRes.body, {
-      status: upstreamRes.status,
-      headers: outHeaders
-    });
-  }
-};
-
-function corsHeaders(origin) {
-  return {
-    "Access-Control-Allow-Origin": origin,
-    "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
-    "Access-Control-Allow-Headers": "Range, Content-Type, Accept",
-    "Access-Control-Expose-Headers": "Content-Length, Content-Range, Content-Type"
-  };
     }
   }
 };
